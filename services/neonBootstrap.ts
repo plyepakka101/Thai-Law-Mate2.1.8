@@ -27,8 +27,9 @@ const postJson = (url: string, body: unknown) => syncFetch(url, {
 export async function bootstrapNeonData(): Promise<void> {
   if (typeof window === 'undefined') return;
 
-  const [remoteBooks, remoteLaws, remoteNotes] = await Promise.all([
+  const [remoteBooks, allKnownBooks, remoteLaws, remoteNotes] = await Promise.all([
     syncFetch('/api/books') as Promise<LawBook[]>,
+    syncFetch('/api/books?includeDeleted=true') as Promise<{ id: string; isDeleted: boolean }[]>,
     syncFetch('/api/laws?limit=50000') as Promise<LawSection[]>,
     syncFetch('/api/notes') as Promise<Record<string, UserNote>>
   ]);
@@ -39,9 +40,11 @@ export async function bootstrapNeonData(): Promise<void> {
   const localLaws = readJson<LawSection[]>(CUSTOM_LAWS_KEY, []);
   const localNotes = readJson<Record<string, UserNote>>(NOTES_KEY, {});
 
-  // Merge local-only records into the cloud first so unsynced data is not lost.
-  const cloudBookIds = new Set(cloudBooks.map(book => book.id));
-  const localOnlyBooks = localBooks.filter(book => !cloudBookIds.has(book.id));
+  const knownBookIds = new Set(allKnownBooks.map(b => b.id));
+  const deletedBookIds = new Set(allKnownBooks.filter(b => b.isDeleted).map(b => b.id));
+
+  // Push up only books the server has NEVER seen before — never resurrect a tombstoned one.
+  const localOnlyBooks = localBooks.filter(book => !knownBookIds.has(book.id));
   if (localOnlyBooks.length) {
     await Promise.all(localOnlyBooks.map(book => postJson('/api/books', book)));
   }
@@ -52,10 +55,12 @@ export async function bootstrapNeonData(): Promise<void> {
     await postJson('/api/laws', localOnlyLaws);
   }
 
-  const mergedBooks = [...cloudBooks, ...localOnlyBooks];
-  const mergedLaws = [...cloudLaws, ...localOnlyLaws];
+  // Purge any book/section belonging to a book that's been tombstoned elsewhere.
+  const mergedBooks = [...cloudBooks, ...localOnlyBooks].filter(b => !deletedBookIds.has(b.id));
+  const mergedLaws = [...cloudLaws, ...localOnlyLaws].filter(
+    l => !l.bookId || !deletedBookIds.has(l.bookId)
+  );
 
-  // Neon is the shared source of truth after a successful fetch/sync.
   writeJson(CUSTOM_BOOKS_KEY, mergedBooks);
   writeJson(CUSTOM_LAWS_KEY, mergedLaws);
 

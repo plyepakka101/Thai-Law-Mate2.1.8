@@ -3,7 +3,17 @@ import { LawSection } from '../types';
 import { thaiToArabic, VALID_SUFFIXES } from '../utils/textUtils';
 
 export const parseLaws = (rawText: string, bookId: string, bookName: string): LawSection[] => {
-  const lines = rawText.split('\n');
+  if (!rawText || typeof rawText !== 'string') return [];
+  // Match the robust normalization used by deka-search before parsing legal text.
+  // Keep the original Thai numerals and line structure; only normalize transport artifacts.
+  const normalizedText = rawText
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/[\uFF08\uFF5F]/g, '(')
+    .replace(/[\uFF09\uFF60]/g, ')')
+    .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '');
+
+  const lines = normalizedText.split('\n');
   const laws: LawSection[] = [];
   
   let currentPart = ''; // ภาค / บรรพ
@@ -122,7 +132,7 @@ export const parseLaws = (rawText: string, bookId: string, bookName: string): La
       let remainder = baseMatch[2];
 
       // Check if the remainder starts with a valid suffix (e.g. " ทวิ")
-      const suffixRegex = new RegExp(`^\\s+(${VALID_SUFFIXES.join('|')})`);
+      const suffixRegex = new RegExp(`^\s+(${VALID_SUFFIXES.join('|')})`);
       const suffixMatch = remainder.match(suffixRegex);
 
       if (suffixMatch) {

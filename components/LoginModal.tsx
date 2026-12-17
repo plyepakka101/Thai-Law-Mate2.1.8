@@ -1,10 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, UserCircle, AlertCircle, CheckCircle2, KeyRound, Settings, Copy, ExternalLink, ShieldCheck } from 'lucide-react';
+import { 
+  X, 
+  UserCircle, 
+  AlertCircle, 
+  CheckCircle2, 
+  KeyRound, 
+  ShieldCheck, 
+  LogIn,
+  Lock,
+  Mail,
+  Loader2
+} from 'lucide-react';
 import { 
   loginWithGoogleCredential, 
-  loginWithGmail,
-  getStoredGoogleClientId, 
-  setStoredGoogleClientId, 
+  loginWithPassword,
+  getGoogleClientId, 
   getAdminEmails,
   AuthUser 
 } from '../services/authService';
@@ -16,20 +26,20 @@ interface Props {
 }
 
 export const LoginModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
-  const [clientId, setClientId] = useState<string>(getStoredGoogleClientId());
+  // Google Client ID is configured only through Vercel's VITE_GOOGLE_CLIENT_ID env var —
+  // intentionally not editable from the browser (matches AdminLoginGuard's approach).
+  const clientId = getGoogleClientId();
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
-  const [showConfig, setShowConfig] = useState(false);
-  const [inputClientId, setInputClientId] = useState(clientId);
   const [isGsiLoaded, setIsGsiLoaded] = useState(false);
-  const [copiedOrigin, setCopiedOrigin] = useState(false);
-  const [passcode, setPasscode] = useState('');
-  const [showPasscodeForm, setShowPasscodeForm] = useState(false);
+  
+  // Credentials login state
+  const adminList = getAdminEmails();
+  const [emailInput, setEmailInput] = useState<string>(adminList[0] || 'pramot.thamwi@gmail.com');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  
   const googleBtnRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setClientId(getStoredGoogleClientId());
-  }, [isOpen]);
 
   useEffect(() => {
     const checkGsi = () => {
@@ -56,9 +66,11 @@ export const LoginModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
     try {
       (window as any).google.accounts.id.initialize({
         client_id: clientId.trim(),
-        callback: (response: any) => {
+        callback: async (response: any) => {
           if (response.credential) {
-            const res = loginWithGoogleCredential(response.credential);
+            setIsLoading(true);
+            const res = await loginWithGoogleCredential(response.credential);
+            setIsLoading(false);
             if (res.success && res.user) {
               setSuccessMsg(`ยินดีต้อนรับ ${res.user.name || res.user.email}`);
               setErrorMsg('');
@@ -67,7 +79,7 @@ export const LoginModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
                 onClose();
               }, 400);
             } else {
-              setErrorMsg(res.message || 'เข้าสู่ระบบไม่สำเร็จ บัญชีของคุณอาจไม่มีสิทธิ์แอดมิน');
+              setErrorMsg(res.message || 'เข้าสู่ระบบไม่สำเร็จ บัญชี Google ของคุณอาจไม่มีสิทธิ์แอดมิน');
             }
           }
         },
@@ -95,36 +107,25 @@ export const LoginModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
     }
   }, [isOpen, hasValidClientId, isGsiLoaded, clientId]);
 
-  const handleSaveClientId = (e: React.FormEvent) => {
+  const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = inputClientId.trim();
-    if (!cleaned || !cleaned.includes('.apps.googleusercontent.com')) {
-      setErrorMsg('Google Client ID ต้องลงท้ายด้วย .apps.googleusercontent.com');
-      return;
-    }
-    setStoredGoogleClientId(cleaned);
-    setClientId(cleaned);
-    setShowConfig(false);
     setErrorMsg('');
-  };
-
-  const handleCopyOrigin = () => {
-    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://thai-law-mate2-1-8.vercel.app';
-    navigator.clipboard.writeText(origin);
-    setCopiedOrigin(true);
-    setTimeout(() => setCopiedOrigin(false), 2000);
-  };
-
-  const handlePasscodeLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    const adminEmail = getAdminEmails()[0];
-    const res = loginWithGmail(adminEmail, passcode);
-    if (res.success && res.user) {
-      setSuccessMsg(`เข้าสู่ระบบแอดมินสำเร็จ (${res.user.name})`);
-      if (onSuccess) onSuccess(res.user);
-      setTimeout(() => onClose(), 400);
-    } else {
-      setErrorMsg(res.message || 'รหัสผ่านไม่ถูกต้อง');
+    setIsLoading(true);
+    try {
+      const res = await loginWithPassword(emailInput, passwordInput);
+      if (res.success && res.user) {
+        setSuccessMsg(`เข้าสู่ระบบแอดมินสำเร็จ (${res.user.name || res.user.email})`);
+        if (onSuccess) onSuccess(res.user);
+        setTimeout(() => {
+          onClose();
+        }, 400);
+      } else {
+        setErrorMsg(res.message || 'อีเมลหรือรหัสผ่านแอดมินไม่ถูกต้อง');
+      }
+    } catch {
+      setErrorMsg('เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์');
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -133,13 +134,13 @@ export const LoginModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-in fade-in duration-150">
       <div 
-        className="bg-white dark:bg-slate-900 rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in zoom-in-95 duration-150"
+        className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-800 space-y-4 animate-in zoom-in-95 duration-150 max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center gap-2">
-            <UserCircle className="w-5 h-5 text-law-600 dark:text-law-400" />
-            <span className="font-bold text-base text-slate-800 dark:text-slate-100">เข้าสู่ระบบ</span>
+            <ShieldCheck className="w-5 h-5 text-law-600 dark:text-law-400" />
+            <span className="font-bold text-base text-slate-800 dark:text-slate-100">เข้าสู่ระบบผู้ดูแลระบบ (Admin)</span>
           </div>
           <button 
             onClick={onClose} 
@@ -149,14 +150,9 @@ export const LoginModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
           </button>
         </div>
 
-        <div className="text-center space-y-1">
-          <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-            ลงชื่อเข้าใช้ด้วยบัญชี Google
-          </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            เฉพาะผู้ดูแลระบบ (Admin) เพื่อจัดการตัวบทกฎหมาย
-          </p>
-        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          ระบบยืนยันตัวตนความปลอดภัยสูง เฉพาะผู้ดูแลระบบที่ได้รับอนุญาตเท่านั้น
+        </p>
 
         {errorMsg && (
           <div className="p-3 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 text-xs rounded-xl flex items-start gap-2 border border-red-200 dark:border-red-800/50">
@@ -172,123 +168,87 @@ export const LoginModal: React.FC<Props> = ({ isOpen, onClose, onSuccess }) => {
           </div>
         )}
 
-        {hasValidClientId ? (
-          <div className="py-3 flex flex-col items-center justify-center">
+        {/* Google Sign-In Section (if configured) */}
+        {hasValidClientId && (
+          <div className="space-y-2 text-center pb-2">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 block">
+              ลงชื่อเข้าใช้ด้วยบัญชี Google
+            </span>
             <div ref={googleBtnRef} className="min-h-[44px] flex items-center justify-center">
               {!isGsiLoaded && (
                 <span className="text-xs text-slate-400 animate-pulse">กำลังโหลด Google Sign-In...</span>
               )}
             </div>
-          </div>
-        ) : (
-          <div className="p-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl space-y-2 text-xs">
-            <div className="font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
-              <KeyRound size={15} />
-              <span>ต้องการ Google OAuth Client ID</span>
+            <div className="relative flex py-2 items-center">
+              <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
+              <span className="flex-shrink mx-3 text-[11px] text-slate-400">หรือ</span>
+              <div className="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
             </div>
-            <p className="text-[11px] text-amber-700 dark:text-amber-400">
-              โปรดระบุ Google Client ID เพื่อเปิดใช้งานปุ่มล็อกอิน
-            </p>
-            <button
-              onClick={() => setShowConfig(true)}
-              className="w-full py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-medium text-xs transition-colors"
-            >
-              ตั้งค่า Google Client ID
-            </button>
           </div>
         )}
 
-        {/* Origin Mismatch Helper & Config */}
-        {showConfig && (
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
-            {/* Origin Helper */}
-            <div className="bg-blue-50 dark:bg-blue-950/40 p-2.5 rounded-xl border border-blue-200 dark:border-blue-800/50 text-xs space-y-1.5">
-              <div className="font-semibold text-blue-900 dark:text-blue-200 flex items-center justify-between">
-                <span>URL ต้นทาง (Authorized JavaScript origins):</span>
-              </div>
-              <div className="flex items-center justify-between bg-white dark:bg-slate-800 px-2 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 font-mono text-[11px] text-blue-800 dark:text-blue-300">
-                <span className="truncate">{typeof window !== 'undefined' ? window.location.origin : 'https://thai-law-mate2-1-8.vercel.app'}</span>
-                <button
-                  type="button"
-                  onClick={handleCopyOrigin}
-                  className="ml-2 px-2 py-0.5 bg-blue-600 hover:bg-blue-700 text-white rounded text-[10px] font-sans flex items-center gap-1 shrink-0"
-                >
-                  <Copy size={10} />
-                  <span>{copiedOrigin ? 'คัดลอกแล้ว!' : 'คัดลอก'}</span>
-                </button>
-              </div>
-              <a
-                href="https://console.cloud.google.com/apis/credentials"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 font-medium pt-0.5"
-              >
-                <span>เปิดหน้า Credentials ใน Google Cloud Console</span>
-                <ExternalLink size={11} />
-              </a>
-            </div>
+        {/* Secure Admin Password Login Form (Server-Verified) */}
+        <form onSubmit={handlePasswordLogin} className="space-y-3">
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <Lock size={14} className="text-law-600 dark:text-law-400" />
+            <span>เข้าสู่ระบบด้วยรหัสผ่านแอดมิน:</span>
+          </div>
 
-            {/* Client ID Form */}
-            <form onSubmit={handleSaveClientId} className="space-y-2">
-              <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block">
-                Google Client ID:
-              </label>
+          <div>
+            <label className="text-[11px] text-slate-500 dark:text-slate-400 block mb-1">
+              อีเมล Gmail ผู้ดูแลระบบ:
+            </label>
+            <div className="relative">
+              <Mail size={15} className="absolute left-3 top-2.5 text-slate-400" />
               <input
-                type="text"
-                value={inputClientId}
-                onChange={(e) => setInputClientId(e.target.value)}
-                placeholder="xxxx.apps.googleusercontent.com"
-                className="w-full px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-law-500"
+                type="email"
+                value={emailInput}
+                onChange={(e) => setEmailInput(e.target.value)}
+                placeholder="เช่น pramot.thamwi@gmail.com"
+                className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-law-500"
                 required
               />
-              <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowConfig(false)}
-                  className="px-3 py-1 text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md"
-                >
-                  ปิด
-                </button>
-                <button
-                  type="submit"
-                  className="px-3 py-1 text-xs bg-law-600 hover:bg-law-700 text-white font-medium rounded-md"
-                >
-                  บันทึก Client ID
-                </button>
-              </div>
-            </form>
-
-            {/* Quick Passcode Fallback for Admin */}
-            <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setShowPasscodeForm(!showPasscodeForm)}
-                className="text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 underline"
-              >
-                {showPasscodeForm ? 'ซ่อนรหัสสำรอง' : 'เข้าระบบด่วนด้วยรหัสผ่านแอดมิน (กรณีรอ Google Sync)'}
-              </button>
-              {showPasscodeForm && (
-                <form onSubmit={handlePasscodeLogin} className="mt-2 space-y-2">
-                  <input
-                    type="password"
-                    value={passcode}
-                    onChange={(e) => setPasscode(e.target.value)}
-                    placeholder="ใส่รหัสผ่านแอดมินสำรอง"
-                    className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-law-500"
-                  />
-                  <button
-                    type="submit"
-                    className="w-full py-1.5 bg-slate-700 hover:bg-slate-800 text-white rounded-lg text-xs font-medium"
-                  >
-                    ยืนยันเข้าสู่ระบบ
-                  </button>
-                </form>
-              )}
             </div>
           </div>
-        )}
+
+          <div>
+            <label className="text-[11px] text-slate-500 dark:text-slate-400 block mb-1">
+              รหัสผ่านผู้ดูแลระบบ:
+            </label>
+            <div className="relative">
+              <KeyRound size={15} className="absolute left-3 top-2.5 text-slate-400" />
+              <input
+                type="password"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder="กรอกรหัสผ่านผู้ดูแลระบบ"
+                className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-law-500"
+                required
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={isLoading}
+            className="w-full py-2.5 bg-law-600 hover:bg-law-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shadow-sm"
+          >
+            {isLoading ? (
+              <>
+                <Loader2 size={14} className="animate-spin" />
+                <span>กำลังตรวจสอบสิทธิ์กับเซิร์ฟเวอร์...</span>
+              </>
+            ) : (
+              <>
+                <LogIn size={14} />
+                <span>เข้าสู่ระบบ</span>
+              </>
+            )}
+          </button>
+        </form>
 
       </div>
     </div>
   );
 };
+

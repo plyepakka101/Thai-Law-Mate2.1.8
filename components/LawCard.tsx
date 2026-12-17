@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { LawSection, UserNote, AppSettings, TextHighlight } from '../types';
 import { getOriginalLaw, getBooks } from '../services/dataService';
-import { BookOpen, Edit, Save, Trash2, ExternalLink, Star, Share2, Volume2, Square, Scale, History, Search, Highlighter, X } from 'lucide-react';
+import { addSectionToDeck, removeItem, getLocalDecks, getLocalItems, fetchDecks, onMemorizeDataChanged } from '../services/memorizeService';
+import { BookOpen, Edit, Save, Trash2, ExternalLink, Star, Share2, Volume2, Square, Scale, History, Search, Highlighter, X, Brain } from 'lucide-react';
 import { SECTION_REF_REGEX, thaiToArabic, createHighlightRegex } from '../utils/textUtils';
+import { classifyLines } from '../utils/lawLayout';
 import { DiffView } from './DiffView';
 
 interface LawCardProps {
@@ -233,6 +235,26 @@ ${officialUrl ? `\nอ้างอิง: ${officialUrl}` : ''}`;
     }
   };
 
+  const [memoItems, setMemoItems] = useState(getLocalItems());
+  useEffect(() => {
+    return onMemorizeDataChanged(() => {
+      setMemoItems(getLocalItems());
+    });
+  }, []);
+  const existingMemoItem = memoItems.find(i => i.sectionId === law.id);
+  const isInMemo = Boolean(existingMemoItem);
+
+  const handleToggleMemorize = async () => {
+    if (existingMemoItem) {
+      if (window.confirm(`ต้องการนำมาตรา ${law.sectionNumber} ออกจากชุดท่องสอบหรือไม่?`)) {
+        await removeItem(existingMemoItem.id);
+      }
+      return;
+    }
+    const targetDeckId = `deck-${law.bookId || 'crim'}`;
+    await addSectionToDeck(targetDeckId, law.id, `มาตรา ${law.sectionNumber}`);
+  };
+
   // --- Text Selection & Highlighting Logic ---
 
   const getParagraphOffset = (pNode: HTMLElement, targetNode: Node, targetOffset: number) => {
@@ -411,6 +433,7 @@ ${officialUrl ? `\nอ้างอิง: ${officialUrl}` : ''}`;
       const text = law.content;
       const highlights = note?.textHighlights || [];
       const paragraphs = text.split('\n');
+      const { infos: lineInfos, paraCount } = classifyLines(paragraphs);
       
       let globalOffset = 0;
 
@@ -524,11 +547,23 @@ ${officialUrl ? `\nอ้างอิง: ${officialUrl}` : ''}`;
 
           globalOffset += paraText.length + 1; // +1 for newline
 
+          const info = lineInfos[pIndex];
+          const isSub = info.kind === 'sub';
           return (
-            <p key={pIndex} data-index={pIndex} className="indent-8 md:indent-10 mb-2 text-justify break-words whitespace-pre-wrap relative">
+            <p
+              key={pIndex}
+              data-index={pIndex}
+              className={`${isSub ? '' : 'indent-8 md:indent-10'} mb-2 text-justify break-words whitespace-pre-wrap relative`}
+              style={isSub ? { paddingLeft: '2.25rem', textIndent: '-1.5rem' } : undefined}
+            >
                 {pIndex === 0 && (
-                    <span className="law-section-prefix font-bold inline mr-3">
+                    <span className="law-section-prefix font-bold inline mr-3" style={{ textIndent: 0 }}>
                      มาตรา {law.sectionNumber}
+                    </span>
+                )}
+                {!isSub && paraCount > 1 && (
+                    <span className="law-section-prefix inline-block align-middle mr-2 px-2 py-0.5 rounded-full border border-indigo-400/70 text-indigo-700 dark:text-indigo-300 text-[11px] font-sans font-medium leading-none select-none" style={{ textIndent: 0 }}>
+                      วรรค {info.paraNo}
                     </span>
                 )}
                 {renderSegments}
@@ -693,6 +728,19 @@ ${officialUrl ? `\nอ้างอิง: ${officialUrl}` : ''}`;
           >
             <Share2 size={16} />
             <span>แชร์</span>
+          </button>
+
+          <button 
+            onClick={handleToggleMemorize}
+            className={`flex items-center space-x-1 text-sm px-3 py-1.5 rounded-md transition-all duration-200 hover:scale-105 active:scale-95 ${
+              isInMemo 
+                ? 'text-purple-600 bg-purple-100 dark:text-purple-300 dark:bg-purple-950/70 font-bold shadow-sm' 
+                : 'text-gray-500 dark:text-gray-400 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-gray-700'
+            }`}
+            title={isInMemo ? "มาตรานี้อยู่ในระบบท่องสอบแล้ว (คลิกเพื่อนำออก)" : "เพิ่มมาตรานี้เข้าสู่ชุดท่องสอบ"}
+          >
+            <Brain size={16} className={isInMemo ? "text-purple-600 dark:text-purple-400" : ""} />
+            <span>{isInMemo ? 'ท่องสอบ ⭐' : 'ท่องสอบ'}</span>
           </button>
 
           {officialUrl && !law.isCustom && (

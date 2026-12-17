@@ -23,11 +23,13 @@ export const BOOKS: LawBook[] = [
 ];
 
 const INITIAL_LAWS = BOOKS.flatMap(book => parseLaws(book.content, book.id, book.name));
+
 const CUSTOM_LAWS_KEY = 'thai_law_mate_custom_laws';
 const CUSTOM_BOOKS_KEY = 'thai_law_mate_custom_books';
 const NOTES_KEY = 'thai_law_mate_notes';
 const SETTINGS_KEY = 'thai_law_mate_settings';
 const NEON_STATUS_KEY = 'thai_law_mate_neon_status';
+const SYNC_ERRORS_KEY = 'thai_law_mate_sync_errors';
 
 const readJson = <T,>(key: string, fallback: T): T => {
   try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) as T : fallback; } catch { return fallback; }
@@ -36,11 +38,45 @@ const readJson = <T,>(key: string, fallback: T): T => {
 // Listeners for background data updates
 type SyncListener = () => void;
 const syncListeners: Set<SyncListener> = new Set();
+
 export const onDataSynced = (listener: SyncListener) => {
   syncListeners.add(listener);
   return () => syncListeners.delete(listener);
 };
+
 const notifyListeners = () => syncListeners.forEach(l => l());
+
+// =====================================================================
+// Sync error tracking
+// =====================================================================
+export interface SyncErrorEntry {
+  message: string;
+  timestamp: number;
+}
+
+type SyncErrorListener = (entry: SyncErrorEntry) => void;
+const syncErrorListeners: Set<SyncErrorListener> = new Set();
+
+export const onSyncError = (listener: SyncErrorListener) => {
+  syncErrorListeners.add(listener);
+  return () => {
+    syncErrorListeners.delete(listener);
+  };
+};
+
+export const getSyncErrors = (): SyncErrorEntry[] => readJson<SyncErrorEntry[]>(SYNC_ERRORS_KEY, []);
+
+export const clearSyncErrors = () => {
+  localStorage.removeItem(SYNC_ERRORS_KEY);
+};
+
+const recordSyncError = (message: string) => {
+  const entry: SyncErrorEntry = { message, timestamp: Date.now() };
+  const existing = getSyncErrors();
+  const updated = [...existing, entry].slice(-20);
+  localStorage.setItem(SYNC_ERRORS_KEY, JSON.stringify(updated));
+  syncErrorListeners.forEach(l => l(entry));
+};
 
 const BOOK_COLORS_OVERRIDE_KEY = 'thai_law_mate_book_colors_override';
 
@@ -51,7 +87,6 @@ export const updateBookColor = (bookId: string, newColor: string): LawBook | und
   overrides[bookId] = newColor;
   localStorage.setItem(BOOK_COLORS_OVERRIDE_KEY, JSON.stringify(overrides));
 
-  // If it's a custom book, also update in custom books array
   const customBooks = getCustomBooks();
   const customIdx = customBooks.findIndex(b => b.id === bookId);
   if (customIdx >= 0) {
@@ -71,6 +106,7 @@ export const updateBookColor = (bookId: string, newColor: string): LawBook | und
 };
 
 export const getCustomBooks = (): LawBook[] => readJson<LawBook[]>(CUSTOM_BOOKS_KEY, []);
+
 export const getBooks = (): LawBook[] => {
   const overrides = getBookColorOverrides();
   const all = [...BOOKS, ...getCustomBooks()];
@@ -90,12 +126,30 @@ export const saveCustomBook = (book: LawBook): LawBook => {
     abbreviation: book.abbreviation || 'กำหนดเอง',
     color: book.color || 'bg-law-600'
   };
+
   const index = books.findIndex(b => b.id === normalized.id);
   if (index >= 0) books[index] = normalized; else books.push(normalized);
   localStorage.setItem(CUSTOM_BOOKS_KEY, JSON.stringify(books));
 
   queueSync({ url: '/api/books', method: 'POST', body: normalized, label: `เล่ม ${normalized.name}` });
 
+  return normalized;
+};
+
+export const saveCustomBookAsync = async (book: LawBook): Promise<LawBook> => {
+  const normalized = saveCustomBook(book);
+  try {
+    const res = await fetch('/api/books', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(normalized)
+    });
+    if (!res.ok) {
+      console.warn('Neon sync book status:', res.status);
+    }
+  } catch (e) {
+    console.warn('Neon sync book network error:', e);
+  }
   return normalized;
 };
 
@@ -122,9 +176,11 @@ export const getLaws = (): LawSection[] => {
   const customBooks = getCustomBooks();
   const generated = customBooks.flatMap(book => parseLaws(book.content, book.id, book.name));
   const storedCustom = readJson<LawSection[]>(CUSTOM_LAWS_KEY, []);
+
   const map = new Map<string, LawSection>();
   [...INITIAL_LAWS, ...generated].forEach(l => map.set(l.id, l));
   storedCustom.forEach(l => map.set(l.id, l));
+
   const books = getBooks();
   return Array.from(map.values()).sort((a, b) => {
     const ia = books.findIndex(book => book.id === a.bookId);
@@ -151,13 +207,71 @@ export const saveCustomLaw = (law: LawSection | Omit<LawSection, 'id'>) => {
   return newLaw;
 };
 
+export const saveCustomLawAsync = async (law: LawSection | Omit<LawSection, 'id'>): Promise<LawSection> => {
+  const newLaw = saveCustomLaw(law);
+  try {
+    const res = await fetch('/api/laws', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newLaw)
+    });
+    if (!res.ok) {
+      console.warn('Neon sync law status:', res.status);
+    }
+  } catch (e) {
+    console.warn('Neon sync law network error:', e);
+  }
+  return newLaw;
+};
+
+export const saveCustomLawsBatch = async (laws: LawSection[]): Promise<boolean> => {
+  if (!laws.length) return true;
+  const customLaws = readJson<LawSection[]>(CUSTOM_LAWS_KEY, []);
+  const preparedLaws: LawSection[] = laws.map(law => {
+    const normalizedSection = thaiToArabic(law.sectionNumber).trim();
+    const existingId = law.id;
+    const id = existingId || (law.bookId && law.bookId !== 'custom' 
+      ? `${law.bookId}-${normalizedSection.replace(/\//g, '-').replace(/\s+/g, '-')}` 
+      : `custom-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`);
+    return {
+      ...law,
+      id,
+      sectionNumber: normalizedSection,
+      category: law.category || 'กฎหมายเพิ่มเติม',
+      isCustom: true,
+      bookId: law.bookId || 'custom'
+    };
+  });
+
+  for (const law of preparedLaws) {
+    const idx = customLaws.findIndex(l => l.id === law.id);
+    if (idx >= 0) customLaws[idx] = law; else customLaws.push(law);
+  }
+  localStorage.setItem(CUSTOM_LAWS_KEY, JSON.stringify(customLaws));
+
+  try {
+    const res = await fetch('/api/laws', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(preparedLaws)
+    });
+    return res.ok;
+  } catch (e) {
+    console.warn('Neon batch sync laws network error:', e);
+    return false;
+  }
+};
+
 export const restoreOriginalLaw = (id: string) => {
   localStorage.setItem(CUSTOM_LAWS_KEY, JSON.stringify(readJson<LawSection[]>(CUSTOM_LAWS_KEY, []).filter(l => l.id !== id)));
+
   queueSync({ url: `/api/laws?id=${encodeURIComponent(id)}`, method: 'DELETE', label: `ลบมาตรา ${id}` });
 };
+
 export const deleteCustomLaw = (id: string) => restoreOriginalLaw(id);
 
 export const getNotes = (): Record<string, UserNote> => readJson<Record<string, UserNote>>(NOTES_KEY, {});
+
 export const saveNote = (note: UserNote) => {
   const notes = getNotes();
   if (!note.text?.trim() && !note.isHighlighted && !(note.textHighlights?.length)) {
@@ -172,17 +286,18 @@ export const saveNote = (note: UserNote) => {
 };
 
 export const getSettings = (): AppSettings => readJson<AppSettings>(SETTINGS_KEY, { darkMode: false, fontSize: 2, fontStyle: 'modern' });
+
 export const saveSettings = (settings: AppSettings) => {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   queueSync({ url: '/api/settings', method: 'POST', body: settings, label: 'การตั้งค่า' });
 };
 
-export const exportData = (): string => JSON.stringify({ 
-  version: 3, 
-  timestamp: Date.now(), 
-  notes: getNotes(), 
-  customLaws: readJson<LawSection[]>(CUSTOM_LAWS_KEY, []), 
-  customBooks: getCustomBooks() 
+export const exportData = (): string => JSON.stringify({
+  version: 3,
+  timestamp: Date.now(),
+  notes: getNotes(),
+  customLaws: readJson<LawSection[]>(CUSTOM_LAWS_KEY, []),
+  customBooks: getCustomBooks()
 }, null, 2);
 
 export const importData = (jsonString: string): boolean => {
@@ -192,8 +307,6 @@ export const importData = (jsonString: string): boolean => {
     if (data.notes) localStorage.setItem(NOTES_KEY, JSON.stringify(data.notes));
     if (Array.isArray(data.customLaws)) localStorage.setItem(CUSTOM_LAWS_KEY, JSON.stringify(data.customLaws));
     if (Array.isArray(data.customBooks)) localStorage.setItem(CUSTOM_BOOKS_KEY, JSON.stringify(data.customBooks));
-    
-    // Automatically trigger sync to Neon after import
     syncToNeon().catch(e => console.warn('Auto sync after import warning:', e));
     return true;
   } catch { return false; }
@@ -208,7 +321,6 @@ export const resetData = () => {
 // =====================================================================
 // Neon Database Cloud Sync & Health
 // =====================================================================
-
 export interface NeonStatus {
   connected: boolean;
   message?: string;
@@ -269,31 +381,108 @@ export const syncToNeon = async (): Promise<{ success: boolean; message: string;
       details: result?.synced
     };
   } catch (error) {
-    return { 
-      success: false, 
-      message: error instanceof Error ? error.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อ' 
+    const msg = error instanceof Error ? error.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อ';
+    recordSyncError(`ซิงค์ทั้งหมด: ${msg}`);
+    return {
+      success: false,
+      message: msg
     };
   }
 };
 
-// Initial background sync on app load
+export const syncFromNeon = async (): Promise<{ success: boolean; message: string; counts?: { books: number; laws: number; notes: number }; stats?: any }> => {
+  try {
+    const res = await fetch('/api/sync?pull=1', { method: 'GET' });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      return { success: false, message: err.error || `ซิงค์ไม่สำเร็จ (HTTP ${res.status})` };
+    }
+    const data = await res.json();
+
+    if (!data.connected) {
+      const status: NeonStatus = { connected: false, message: data.message || 'ไม่ได้ตั้งค่า DATABASE_URL', lastChecked: Date.now() };
+      localStorage.setItem(NEON_STATUS_KEY, JSON.stringify(status));
+      return { 
+        success: false, 
+        message: data.message || 'ยังไม่ได้เชื่อมต่อฐานข้อมูล Neon (กรุณาตั้งค่า DATABASE_URL บน Vercel)' 
+      };
+    }
+
+    let syncedBookCount = 0;
+    let syncedLawCount = 0;
+    let syncedNoteCount = 0;
+
+    // 1. Sync custom books
+    if (Array.isArray(data.customBooks) && data.customBooks.length > 0) {
+      const localBooks = getCustomBooks();
+      const bookMap = new Map<string, LawBook>();
+      localBooks.forEach(b => bookMap.set(b.id, b));
+      data.customBooks.forEach((b: LawBook) => bookMap.set(b.id, b));
+      const mergedBooks = Array.from(bookMap.values());
+      localStorage.setItem(CUSTOM_BOOKS_KEY, JSON.stringify(mergedBooks));
+      syncedBookCount = data.customBooks.length;
+    }
+
+    // 2. Sync custom laws
+    if (Array.isArray(data.customLaws) && data.customLaws.length > 0) {
+      const localLaws = readJson<LawSection[]>(CUSTOM_LAWS_KEY, []);
+      const lawMap = new Map<string, LawSection>();
+      localLaws.forEach(l => lawMap.set(l.id, l));
+      data.customLaws.forEach((l: LawSection) => lawMap.set(l.id, l));
+      const mergedLaws = Array.from(lawMap.values());
+      localStorage.setItem(CUSTOM_LAWS_KEY, JSON.stringify(mergedLaws));
+      syncedLawCount = data.customLaws.length;
+    }
+
+    // 3. Sync notes
+    if (data.notes && typeof data.notes === 'object') {
+      const localNotes = getNotes();
+      const mergedNotes = { ...localNotes, ...data.notes };
+      localStorage.setItem(NOTES_KEY, JSON.stringify(mergedNotes));
+      syncedNoteCount = Object.keys(data.notes).length;
+    }
+
+    // 4. Sync settings
+    if (data.settings && typeof data.settings === 'object') {
+      const current = getSettings();
+      const mergedSettings = { ...current, ...data.settings };
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(mergedSettings));
+    }
+
+    const status: NeonStatus = {
+      connected: true,
+      stats: data.stats,
+      message: 'เชื่อมต่อฐานข้อมูล Neon สำเร็จ',
+      lastChecked: Date.now()
+    };
+    localStorage.setItem(NEON_STATUS_KEY, JSON.stringify(status));
+    notifyListeners();
+
+    return {
+      success: true,
+      message: `ซิงค์ข้อมูลจาก Neon สำเร็จ (พบกฎหมายเพิ่ม ${syncedBookCount} เล่ม, ${syncedLawCount} มาตรา, ${syncedNoteCount} บันทึก)`,
+      counts: { books: syncedBookCount, laws: syncedLawCount, notes: syncedNoteCount },
+      stats: data.stats
+    };
+  } catch (error) {
+    return {
+      success: false,
+      message: error instanceof Error ? error.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อกับ Neon'
+    };
+  }
+};
+
+// Initial background sync on app load (cross-device sync)
 if (typeof window !== 'undefined') {
   setTimeout(async () => {
     try {
       const status = await checkNeonStatus();
       if (status.connected) {
         await flushPendingSync();
-        const remoteNotes = await syncFetch('/api/notes');
-        if (remoteNotes && typeof remoteNotes === 'object') {
-          const localNotes = getNotes();
-          // Merge remote notes with local notes (remote updates overwrite older local notes)
-          const merged = { ...localNotes, ...remoteNotes };
-          localStorage.setItem(NOTES_KEY, JSON.stringify(merged));
-          notifyListeners();
-        }
+        await syncFromNeon();
       }
     } catch (e) {
-      console.log('Background Neon sync status check:', e);
+      console.log('Background Neon cross-device sync error:', e);
     }
   }, 1000);
 }
