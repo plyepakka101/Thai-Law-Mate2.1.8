@@ -4,6 +4,7 @@ import { getOriginalLaw, getBooks } from '../services/dataService';
 import { addSectionToDeck, removeItem, getLocalDecks, getLocalItems, fetchDecks, onMemorizeDataChanged } from '../services/memorizeService';
 import { BookOpen, Edit, Save, Trash2, ExternalLink, Star, Share2, Volume2, Square, Scale, History, Search, Highlighter, X, Brain } from 'lucide-react';
 import { SECTION_REF_REGEX, thaiToArabic, createHighlightRegex } from '../utils/textUtils';
+import { classifyLines } from '../utils/lawLayout';
 import { DiffView } from './DiffView';
 
 interface LawCardProps {
@@ -545,11 +546,23 @@ ${officialUrl ? `\nอ้างอิง: ${officialUrl}` : ''}`;
 
           globalOffset += paraText.length + 1; // +1 for newline
 
+          const info = lineInfos[pIndex];
+          const isSub = info.kind === 'sub';
           return (
-            <p key={pIndex} data-index={pIndex} className="indent-8 md:indent-10 mb-2 text-justify break-words whitespace-pre-wrap relative">
+            <p
+              key={pIndex}
+              data-index={pIndex}
+              className={`${isSub ? '' : 'indent-8 md:indent-10'} mb-2 text-justify break-words whitespace-pre-wrap relative`}
+              style={isSub ? { paddingLeft: '2.25rem', textIndent: '-1.5rem' } : undefined}
+            >
                 {pIndex === 0 && (
-                    <span className="law-section-prefix font-bold inline mr-3">
+                    <span className="law-section-prefix font-bold inline mr-3" style={{ textIndent: 0 }}>
                      มาตรา {law.sectionNumber}
+                    </span>
+                )}
+                {!isSub && paraCount > 1 && (
+                    <span className="law-section-prefix inline-block align-middle mr-2 px-2 py-0.5 rounded-full border border-indigo-400/70 text-indigo-700 dark:text-indigo-300 text-[11px] font-sans font-medium leading-none select-none" style={{ textIndent: 0 }}>
+                      วรรค {info.paraNo}
                     </span>
                 )}
                 {renderSegments}
