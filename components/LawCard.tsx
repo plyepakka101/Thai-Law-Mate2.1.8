@@ -433,6 +433,7 @@ ${officialUrl ? `\nอ้างอิง: ${officialUrl}` : ''}`;
       const text = law.content;
       const highlights = note?.textHighlights || [];
       const paragraphs = text.split('\n');
+      const { infos: lineInfos, paraCount } = classifyLines(paragraphs);
       
       let globalOffset = 0;
 
