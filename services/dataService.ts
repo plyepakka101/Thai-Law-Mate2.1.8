@@ -9,6 +9,7 @@ import { RAW_CONSTITUTION } from './lawConst';
 import { RAW_BANKRUPTCY } from './lawBankruptcy';
 import { RAW_KWAENG } from './lawKwaeng';
 import { RAW_COURT_CONST } from './lawCourtConst';
+import { flushPendingSync, queueSync, syncFetch } from './syncQueue';
 
 export const BOOKS: LawBook[] = [
   { id: 'crim', name: 'ประมวลกฎหมายอาญา', abbreviation: 'ป.อ.', content: RAW_CRIMINAL_CODE, color: 'bg-red-500', description: 'ความผิดและโทษทางอาญา', sourceUrl: 'https://searchlaw.ocs.go.th/council-of-state/#/public/doc/cGFqZ1lmZFpjSzUyM3BFY0Z2TVJ0Zz09', lastUpdated: '10 ก.พ. 2567' },
@@ -22,6 +23,7 @@ export const BOOKS: LawBook[] = [
 ];
 
 const INITIAL_LAWS = BOOKS.flatMap(book => parseLaws(book.content, book.id, book.name));
+
 const CUSTOM_LAWS_KEY = 'thai_law_mate_custom_laws';
 const CUSTOM_BOOKS_KEY = 'thai_law_mate_custom_books';
 const NOTES_KEY = 'thai_law_mate_notes';
@@ -36,29 +38,17 @@ const readJson = <T,>(key: string, fallback: T): T => {
 // Listeners for background data updates
 type SyncListener = () => void;
 const syncListeners: Set<SyncListener> = new Set();
+
 export const onDataSynced = (listener: SyncListener) => {
   syncListeners.add(listener);
   return () => syncListeners.delete(listener);
 };
+
 const notifyListeners = () => syncListeners.forEach(l => l());
 
 // =====================================================================
-// NEW: Sync error tracking (the actual bug fix)
-//
-// Previously every Neon sync call used `.catch(e => console.warn(...))`
-// on the raw fetch(). fetch() only rejects on network-level failures —
-// a 400/500 response from the API resolves normally, so `.catch` never
-// fired. That meant server-side failures (bad payload, DB error, cold
-// start, etc.) were invisible: the item was already saved to
-// localStorage, the UI looked fine, and Neon silently never got the
-// write. `syncMutation` below fixes that by explicitly checking
-// `res.ok`, and every failure (network OR HTTP-level) is now:
-//   1. logged to console.error with detail,
-//   2. recorded to localStorage so it survives a refresh, and
-//   3. broadcast to any UI listener via `onSyncError`, so components
-//      (see components/SyncErrorBanner.tsx) can actually show it.
+// Sync error tracking
 // =====================================================================
-
 export interface SyncErrorEntry {
   message: string;
   timestamp: number;
@@ -83,35 +73,9 @@ export const clearSyncErrors = () => {
 const recordSyncError = (message: string) => {
   const entry: SyncErrorEntry = { message, timestamp: Date.now() };
   const existing = getSyncErrors();
-  // Keep only the most recent 20 so this never grows unbounded.
   const updated = [...existing, entry].slice(-20);
   localStorage.setItem(SYNC_ERRORS_KEY, JSON.stringify(updated));
   syncErrorListeners.forEach(l => l(entry));
-};
-
-/**
- * Fire a mutation request to a Neon-backed API route and actually check
- * whether it succeeded. Returns true/false instead of throwing, so call
- * sites can stay "fire and forget" if they want — but failures are no
- * longer silent.
- */
-const syncMutation = async (url: string, options: RequestInit, label: string): Promise<boolean> => {
-  try {
-    const res = await fetch(url, options);
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => ({} as { error?: string }));
-      const msg = `${label} ไม่สำเร็จ: ${errBody.error || `เซิร์ฟเวอร์ตอบกลับ HTTP ${res.status}`}`;
-      console.error('[Neon sync failed]', msg);
-      recordSyncError(msg);
-      return false;
-    }
-    return true;
-  } catch (e) {
-    const msg = `${label} ไม่สำเร็จ: ${e instanceof Error ? e.message : 'เชื่อมต่อเครือข่ายไม่ได้'}`;
-    console.error('[Neon sync failed]', msg);
-    recordSyncError(msg);
-    return false;
-  }
 };
 
 const BOOK_COLORS_OVERRIDE_KEY = 'thai_law_mate_book_colors_override';
@@ -134,11 +98,7 @@ export const updateBookColor = (bookId: string, newColor: string): LawBook | und
   const book = allBooks.find(b => b.id === bookId);
   if (book) {
     book.color = newColor;
-    syncMutation('/api/books', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(book)
-    }, 'บันทึกสีหนังสือกฎหมาย');
+    queueSync({ url: '/api/books', method: 'POST', body: book, label: `สีของเล่ม ${book.name}` });
   }
 
   notifyListeners();
@@ -146,6 +106,7 @@ export const updateBookColor = (bookId: string, newColor: string): LawBook | und
 };
 
 export const getCustomBooks = (): LawBook[] => readJson<LawBook[]>(CUSTOM_BOOKS_KEY, []);
+
 export const getBooks = (): LawBook[] => {
   const overrides = getBookColorOverrides();
   const all = [...BOOKS, ...getCustomBooks()];
@@ -165,15 +126,12 @@ export const saveCustomBook = (book: LawBook): LawBook => {
     abbreviation: book.abbreviation || 'กำหนดเอง',
     color: book.color || 'bg-law-600'
   };
+
   const index = books.findIndex(b => b.id === normalized.id);
   if (index >= 0) books[index] = normalized; else books.push(normalized);
   localStorage.setItem(CUSTOM_BOOKS_KEY, JSON.stringify(books));
 
-  syncMutation('/api/books', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(normalized)
-  }, `บันทึกหนังสือกฎหมาย "${normalized.name}"`);
+  queueSync({ url: '/api/books', method: 'POST', body: normalized, label: `เล่ม ${normalized.name}` });
 
   return normalized;
 };
@@ -199,7 +157,7 @@ export const deleteCustomBook = (bookId: string) => {
   localStorage.setItem(CUSTOM_BOOKS_KEY, JSON.stringify(getCustomBooks().filter(b => b.id !== bookId)));
   localStorage.setItem(CUSTOM_LAWS_KEY, JSON.stringify(readJson<LawSection[]>(CUSTOM_LAWS_KEY, []).filter(l => l.bookId !== bookId)));
 
-  syncMutation(`/api/books?id=${encodeURIComponent(bookId)}`, { method: 'DELETE' }, 'ลบหนังสือกฎหมาย');
+  queueSync({ url: `/api/books?id=${encodeURIComponent(bookId)}`, method: 'DELETE', label: `ลบเล่ม ${bookId}` });
 };
 
 export const getOriginalLaw = (id: string): LawSection | undefined => INITIAL_LAWS.find(l => l.id === id);
@@ -218,9 +176,11 @@ export const getLaws = (): LawSection[] => {
   const customBooks = getCustomBooks();
   const generated = customBooks.flatMap(book => parseLaws(book.content, book.id, book.name));
   const storedCustom = readJson<LawSection[]>(CUSTOM_LAWS_KEY, []);
+
   const map = new Map<string, LawSection>();
   [...INITIAL_LAWS, ...generated].forEach(l => map.set(l.id, l));
   storedCustom.forEach(l => map.set(l.id, l));
+
   const books = getBooks();
   return Array.from(map.values()).sort((a, b) => {
     const ia = books.findIndex(book => book.id === a.bookId);
@@ -232,11 +192,6 @@ export const getLaws = (): LawSection[] => {
   });
 };
 
-/**
- * Saves a custom law section. Returns immediately with the saved section
- * (local write is synchronous, as before) while the Neon sync happens in
- * the background — but a failed sync is now tracked, see `onSyncError`.
- */
 export const saveCustomLaw = (law: LawSection | Omit<LawSection, 'id'>) => {
   const customLaws = readJson<LawSection[]>(CUSTOM_LAWS_KEY, []);
   const normalizedSection = thaiToArabic(law.sectionNumber).trim();
@@ -247,11 +202,7 @@ export const saveCustomLaw = (law: LawSection | Omit<LawSection, 'id'>) => {
   if (index >= 0) customLaws[index] = newLaw; else customLaws.push(newLaw);
   localStorage.setItem(CUSTOM_LAWS_KEY, JSON.stringify(customLaws));
 
-  syncMutation('/api/laws', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(newLaw)
-  }, `บันทึกมาตรา ${newLaw.sectionNumber}`);
+  queueSync({ url: '/api/laws', method: 'POST', body: newLaw, label: `มาตรา ${newLaw.sectionNumber}` });
 
   return newLaw;
 };
@@ -313,36 +264,32 @@ export const saveCustomLawsBatch = async (laws: LawSection[]): Promise<boolean> 
 
 export const restoreOriginalLaw = (id: string) => {
   localStorage.setItem(CUSTOM_LAWS_KEY, JSON.stringify(readJson<LawSection[]>(CUSTOM_LAWS_KEY, []).filter(l => l.id !== id)));
-  syncMutation(`/api/laws?id=${encodeURIComponent(id)}`, { method: 'DELETE' }, 'ลบมาตรา');
+
+  queueSync({ url: `/api/laws?id=${encodeURIComponent(id)}`, method: 'DELETE', label: `ลบมาตรา ${id}` });
 };
+
 export const deleteCustomLaw = (id: string) => restoreOriginalLaw(id);
 
 export const getNotes = (): Record<string, UserNote> => readJson<Record<string, UserNote>>(NOTES_KEY, {});
+
 export const saveNote = (note: UserNote) => {
   const notes = getNotes();
   if (!note.text?.trim() && !note.isHighlighted && !(note.textHighlights?.length)) {
     delete notes[note.sectionId];
-    syncMutation(`/api/notes?sectionId=${encodeURIComponent(note.sectionId)}`, { method: 'DELETE' }, 'ลบโน้ต');
+    queueSync({ url: `/api/notes?sectionId=${encodeURIComponent(note.sectionId)}`, method: 'DELETE', label: `ลบบันทึกของ ${note.sectionId}` });
   } else {
     notes[note.sectionId] = note;
-    syncMutation('/api/notes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(note)
-    }, 'บันทึกโน้ต');
+    queueSync({ url: '/api/notes', method: 'POST', body: note, label: `บันทึกของ ${note.sectionId}` });
   }
   localStorage.setItem(NOTES_KEY, JSON.stringify(notes));
   return notes;
 };
 
 export const getSettings = (): AppSettings => readJson<AppSettings>(SETTINGS_KEY, { darkMode: false, fontSize: 2, fontStyle: 'modern' });
+
 export const saveSettings = (settings: AppSettings) => {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-  syncMutation('/api/settings', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(settings)
-  }, 'บันทึกการตั้งค่า');
+  queueSync({ url: '/api/settings', method: 'POST', body: settings, label: 'การตั้งค่า' });
 };
 
 export const exportData = (): string => JSON.stringify({
@@ -360,7 +307,6 @@ export const importData = (jsonString: string): boolean => {
     if (data.notes) localStorage.setItem(NOTES_KEY, JSON.stringify(data.notes));
     if (Array.isArray(data.customLaws)) localStorage.setItem(CUSTOM_LAWS_KEY, JSON.stringify(data.customLaws));
     if (Array.isArray(data.customBooks)) localStorage.setItem(CUSTOM_BOOKS_KEY, JSON.stringify(data.customBooks));
-
     syncToNeon().catch(e => console.warn('Auto sync after import warning:', e));
     return true;
   } catch { return false; }
@@ -375,7 +321,6 @@ export const resetData = () => {
 // =====================================================================
 // Neon Database Cloud Sync & Health
 // =====================================================================
-
 export interface NeonStatus {
   connected: boolean;
   message?: string;
@@ -393,14 +338,7 @@ export const getCachedNeonStatus = (): NeonStatus => {
 
 export const checkNeonStatus = async (): Promise<NeonStatus> => {
   try {
-    const res = await fetch('/api/sync', { method: 'GET' });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      const status: NeonStatus = { connected: false, message: errData.error || `HTTP ${res.status}`, lastChecked: Date.now() };
-      localStorage.setItem(NEON_STATUS_KEY, JSON.stringify(status));
-      return status;
-    }
-    const data = await res.json();
+    const data = await syncFetch('/api/sync', { method: 'GET' }) as { connected?: boolean; stats?: NeonStatus['stats']; message?: string };
     const status: NeonStatus = {
       connected: Boolean(data.connected),
       stats: data.stats,
@@ -412,7 +350,7 @@ export const checkNeonStatus = async (): Promise<NeonStatus> => {
   } catch (error) {
     const status: NeonStatus = {
       connected: false,
-      message: 'ออฟไลน์ หรือยังไม่ได้เชื่อมต่อ API',
+      message: error instanceof Error ? error.message : 'ออฟไลน์ หรือยังไม่ได้เชื่อมต่อ API',
       lastChecked: Date.now()
     };
     localStorage.setItem(NEON_STATUS_KEY, JSON.stringify(status));
@@ -429,24 +367,18 @@ export const syncToNeon = async (): Promise<{ success: boolean; message: string;
       settings: getSettings()
     };
 
-    const res = await fetch('/api/sync', {
+    const result = await syncFetch('/api/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
-    });
+    }) as { synced?: unknown };
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      const msg = err.error || `ซิงค์ไม่สำเร็จ (HTTP ${res.status})`;
-      recordSyncError(`ซิงค์ทั้งหมด: ${msg}`);
-      return { success: false, message: msg };
-    }
+    await flushPendingSync();
 
-    const result = await res.json();
     return {
       success: true,
       message: 'ซิงค์ข้อมูลขึ้น Neon สำเร็จแล้ว',
-      details: result.synced
+      details: result?.synced
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'เกิดข้อผิดพลาดในการเชื่อมต่อ';
@@ -465,8 +397,8 @@ export const syncFromNeon = async (): Promise<{ success: boolean; message: strin
       const err = await res.json().catch(() => ({}));
       return { success: false, message: err.error || `ซิงค์ไม่สำเร็จ (HTTP ${res.status})` };
     }
-
     const data = await res.json();
+
     if (!data.connected) {
       const status: NeonStatus = { connected: false, message: data.message || 'ไม่ได้ตั้งค่า DATABASE_URL', lastChecked: Date.now() };
       localStorage.setItem(NEON_STATUS_KEY, JSON.stringify(status));
@@ -524,7 +456,6 @@ export const syncFromNeon = async (): Promise<{ success: boolean; message: strin
       lastChecked: Date.now()
     };
     localStorage.setItem(NEON_STATUS_KEY, JSON.stringify(status));
-
     notifyListeners();
 
     return {
@@ -545,10 +476,13 @@ export const syncFromNeon = async (): Promise<{ success: boolean; message: strin
 if (typeof window !== 'undefined') {
   setTimeout(async () => {
     try {
-      await syncFromNeon();
+      const status = await checkNeonStatus();
+      if (status.connected) {
+        await flushPendingSync();
+        await syncFromNeon();
+      }
     } catch (e) {
       console.log('Background Neon cross-device sync error:', e);
     }
   }, 1000);
 }
-
