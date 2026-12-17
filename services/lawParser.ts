@@ -4,7 +4,16 @@ import { thaiToArabic, VALID_SUFFIXES } from '../utils/textUtils';
 
 export const parseLaws = (rawText: string, bookId: string, bookName: string): LawSection[] => {
   if (!rawText || typeof rawText !== 'string') return [];
-  const lines = rawText.split('\n');
+  // Match the robust normalization used by deka-search before parsing legal text.
+  // Keep the original Thai numerals and line structure; only normalize transport artifacts.
+  const normalizedText = rawText
+    .replace(/\\r\\n/g, '\\n')
+    .replace(/\\r/g, '\\n')
+    .replace(/[\\uFF08\\uFF5F]/g, '(')
+    .replace(/[\\uFF09\\uFF60]/g, ')')
+    .replace(/[\\u200B-\\u200D\\uFEFF\\u00AD]/g, '');
+
+  const lines = normalizedText.split('\\n');
   const laws: LawSection[] = [];
   
   let currentPart = ''; // ภาค / บรรพ
