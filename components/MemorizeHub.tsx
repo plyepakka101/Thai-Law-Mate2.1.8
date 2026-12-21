@@ -12,6 +12,7 @@ import {
 import { getLaws, getBooks } from '../services/dataService';
 import { formatNextReview } from '../services/srsEngine';
 import { thaiToArabic } from '../utils/textUtils';
+import { sortSectionsAscending } from '../utils/sectionSort';
 import { MemorizePlayer } from './MemorizePlayer';
 
 interface MemorizeHubProps {
@@ -168,7 +169,7 @@ export const MemorizeHub: React.FC<MemorizeHubProps> = ({ settings }) => {
   });
 
   // Filter laws in Add Item modal
-  const searchedLaws = allLaws.filter(l => {
+  const searchedLaws = sortSectionsAscending(allLaws.filter(l => {
     if (addModalTargetBookId && l.bookId !== addModalTargetBookId) return false;
     if (!addModalSearch.trim()) return true;
     const q = addModalSearch.trim().toLowerCase();
@@ -176,7 +177,7 @@ export const MemorizeHub: React.FC<MemorizeHubProps> = ({ settings }) => {
     const matchSec = cleanSection.includes(q) || l.sectionNumber.includes(q);
     const matchContent = l.content.toLowerCase().includes(q);
     return matchSec || matchContent;
-  }).slice(0, 30);
+  }), l => l.sectionNumber, l => l.bookId).slice(0, 30);
 
   return (
     <div className="space-y-6 pb-16 animate-in fade-in duration-200 max-w-5xl mx-auto">
