@@ -67,6 +67,8 @@ export interface LawBook {
   sourceUrl?: string;
   lastUpdated?: string;
   isCustom?: boolean;
+  /** เล่มหลักที่ถูกนำเข้าทั้งฉบับแทนที่ฉบับเดิม (ใช้ id เดิม) */
+  replaced?: boolean;
 }
 
 // -------------------------------------------------------------
