@@ -132,7 +132,7 @@ export const parseLaws = (rawText: string, bookId: string, bookName: string): La
       let remainder = baseMatch[2];
 
       // Check if the remainder starts with a valid suffix (e.g. " ทวิ")
-      const suffixRegex = new RegExp(`^\s+(${VALID_SUFFIXES.join('|')})`);
+      const suffixRegex = new RegExp(`^\\s+(${VALID_SUFFIXES.join('|')})`);
       const suffixMatch = remainder.match(suffixRegex);
 
       if (suffixMatch) {
