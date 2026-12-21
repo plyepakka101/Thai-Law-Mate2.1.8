@@ -109,7 +109,14 @@ export const getCustomBooks = (): LawBook[] => readJson<LawBook[]>(CUSTOM_BOOKS_
 
 export const getBooks = (): LawBook[] => {
   const overrides = getBookColorOverrides();
-  const all = [...BOOKS, ...getCustomBooks()];
+  const custom = getCustomBooks();
+  const customById = new Map(custom.map(b => [b.id, b]));
+  const builtinIds = new Set(BOOKS.map(b => b.id));
+  // เล่มหลักที่ถูกนำเข้าทั้งฉบับทับ (custom book ที่ใช้ id เดียวกับเล่มหลัก) → ใช้ฉบับใหม่แทน
+  const all = [
+    ...BOOKS.map(b => (customById.has(b.id) ? { ...customById.get(b.id)!, replaced: true } : b)),
+    ...custom.filter(b => !builtinIds.has(b.id))
+  ];
   return all.map(b => ({
     ...b,
     color: overrides[b.id] || b.color || 'bg-law-600'
@@ -160,6 +167,66 @@ export const deleteCustomBook = (bookId: string) => {
   queueSync({ url: `/api/books?id=${encodeURIComponent(bookId)}`, method: 'DELETE', label: `ลบเล่ม ${bookId}` });
 };
 
+const todayTh = () => new Date().toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric' });
+
+/** ส่งมาตราขึ้น Neon เป็นชุดๆ (isCustom=false เพื่อไม่ให้ถูกดึงกลับมาเป็นมาตราที่แก้เองรายมาตรา และไม่ลบแถวใดๆ เพื่อรักษาชุดท่องจำ) */
+const queueSectionsToNeon = (laws: LawSection[], label: string) => {
+  const CHUNK = 100;
+  for (let i = 0; i < laws.length; i += CHUNK) {
+    const chunk = laws.slice(i, i + CHUNK).map(l => ({ ...l, isCustom: false }));
+    queueSync({ url: '/api/laws', method: 'POST', body: chunk, label: `${label} (${i + 1}-${i + chunk.length})` });
+  }
+};
+
+/**
+ * นำเข้ากฎหมาย "ทั้งฉบับแทนที่ฉบับเดิม" โดยใช้ bookId เดิม
+ * - id มาตรา (`${bookId}-${เลข}`) คงที่ → โน้ต/ไฮไลต์/ชุดท่องจำ/โฟลเดอร์ของมาตราที่ยังอยู่จึงอยู่ครบ
+ * - ไม่ลบแถวมาตราใน Neon (กัน ON DELETE CASCADE ลบรายการท่องจำ) มาตราที่หายไปแค่ไม่แสดงอีก
+ */
+export const replaceBookContent = (
+  bookId: string,
+  newContent: string,
+  meta: { sourceUrl?: string; lastUpdated?: string } = {}
+): { book: LawBook; laws: LawSection[] } => {
+  const current = getBooks().find(b => b.id === bookId);
+  if (!current) throw new Error('ไม่พบกฎหมายที่ต้องการแทนที่');
+  const content = newContent.replace(/\r\n/g, '\n').trim();
+  const newLaws = parseLaws(content, bookId, current.name);
+  if (!newLaws.length) throw new Error('ไม่พบ “มาตรา” ในข้อมูลใหม่');
+
+  const oldLaws = getLaws().filter(l => l.bookId === bookId);
+  const newIds = new Set(newLaws.map(l => l.id));
+  const oldById = new Map(oldLaws.map(l => [l.id, l]));
+  const toSend = newLaws.filter(l => oldById.get(l.id)?.content.replace(/\s+/g, ' ').trim() !== l.content.replace(/\s+/g, ' ').trim());
+  const removed = oldLaws.filter(l => !newIds.has(l.id));
+
+  const { replaced: _replaced, ...base } = current;
+  const book = saveCustomBook({
+    ...base,
+    content,
+    lastUpdated: meta.lastUpdated?.trim() || todayTh(),
+    sourceUrl: meta.sourceUrl?.trim() || current.sourceUrl
+  });
+
+  // ฉบับใหม่คือแหล่งจริง: ล้างสำเนามาตราที่เคยแก้/เก็บรายมาตราของเล่มนี้
+  localStorage.setItem(CUSTOM_LAWS_KEY, JSON.stringify(readJson<LawSection[]>(CUSTOM_LAWS_KEY, []).filter(l => l.bookId !== bookId)));
+
+  queueSectionsToNeon([...toSend, ...removed], `นำเข้าทั้งฉบับ ${current.name}`);
+  notifyListeners();
+  return { book, laws: newLaws };
+};
+
+/** คืนเล่มหลักกลับเป็นฉบับเดิมที่มากับแอป */
+export const restoreBuiltinBook = (bookId: string) => {
+  const original = BOOKS.find(b => b.id === bookId);
+  if (!original) return;
+  localStorage.setItem(CUSTOM_BOOKS_KEY, JSON.stringify(getCustomBooks().filter(b => b.id !== bookId)));
+  localStorage.setItem(CUSTOM_LAWS_KEY, JSON.stringify(readJson<LawSection[]>(CUSTOM_LAWS_KEY, []).filter(l => l.bookId !== bookId)));
+  queueSync({ url: '/api/books', method: 'POST', body: { ...original, isCustom: false }, label: `คืนฉบับเดิม ${original.name}` });
+  queueSectionsToNeon(INITIAL_LAWS.filter(l => l.bookId === bookId), `คืนฉบับเดิม ${original.name}`);
+  notifyListeners();
+};
+
 export const getOriginalLaw = (id: string): LawSection | undefined => INITIAL_LAWS.find(l => l.id === id);
 
 const sectionKey = (s: string) => {
@@ -177,8 +244,9 @@ export const getLaws = (): LawSection[] => {
   const generated = customBooks.flatMap(book => parseLaws(book.content, book.id, book.name));
   const storedCustom = readJson<LawSection[]>(CUSTOM_LAWS_KEY, []);
 
+  const replacedIds = new Set(customBooks.map(b => b.id));
   const map = new Map<string, LawSection>();
-  [...INITIAL_LAWS, ...generated].forEach(l => map.set(l.id, l));
+  [...INITIAL_LAWS.filter(l => !(l.bookId && replacedIds.has(l.bookId))), ...generated].forEach(l => map.set(l.id, l));
   storedCustom.forEach(l => map.set(l.id, l));
 
   const books = getBooks();
@@ -417,6 +485,14 @@ export const syncFromNeon = async (): Promise<{ success: boolean; message: strin
       const localBooks = getCustomBooks();
       const bookMap = new Map<string, LawBook>();
       localBooks.forEach(b => bookMap.set(b.id, b));
+      const replacedElsewhere = (data.customBooks as LawBook[]).filter(b => {
+        const local = bookMap.get(b.id);
+        return local && local.content !== b.content;
+      }).map(b => b.id);
+      if (replacedElsewhere.length) {
+        // เล่มถูกนำเข้าทั้งฉบับใหม่จากอุปกรณ์อื่น → ทิ้งสำเนามาตราเก่าในเครื่อง ไม่ให้ทับเนื้อหาใหม่
+        localStorage.setItem(CUSTOM_LAWS_KEY, JSON.stringify(readJson<LawSection[]>(CUSTOM_LAWS_KEY, []).filter(l => !l.bookId || !replacedElsewhere.includes(l.bookId))));
+      }
       data.customBooks.forEach((b: LawBook) => bookMap.set(b.id, b));
       const mergedBooks = Array.from(bookMap.values());
       localStorage.setItem(CUSTOM_BOOKS_KEY, JSON.stringify(mergedBooks));
