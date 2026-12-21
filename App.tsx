@@ -128,23 +128,14 @@ const App: React.FC = () => {
       }
       setSearchQuery(''); 
       
+      const HIGHLIGHT = ['ring-2', 'ring-indigo-500', 'shadow-md', 'scale-[1.01]', 'z-10', 'bg-indigo-50/50', 'dark:bg-indigo-950/40'];
       setTimeout(() => {
           const element = document.getElementById(`section-${id}`);
           if (element) {
-              const headerOffset = 90; 
-              const elementPosition = element.getBoundingClientRect().top;
-              const offsetPosition = elementPosition + window.scrollY - headerOffset;
-
-              window.scrollTo({
-                  top: offsetPosition,
-                  behavior: "smooth"
-              });
-
-              element.classList.add('ring-2', 'ring-law-500', 'shadow-lg', 'scale-[1.02]', 'z-10', 'bg-law-50', 'dark:bg-law-900/40');
-              
-              setTimeout(() => {
-                   element.classList.remove('ring-2', 'ring-law-500', 'shadow-lg', 'scale-[1.02]', 'z-10', 'bg-law-50', 'dark:bg-law-900/40');
-              }, 1500);
+              const top = element.getBoundingClientRect().top + window.scrollY - 90;
+              window.scrollTo({ top, behavior: 'smooth' });
+              element.classList.add(...HIGHLIGHT);
+              setTimeout(() => element.classList.remove(...HIGHLIGHT), 1500);
           }
       }, 200);
   }, [view]);

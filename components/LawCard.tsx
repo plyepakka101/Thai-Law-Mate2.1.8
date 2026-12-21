@@ -511,7 +511,7 @@ ${officialUrl ? `\nอ้างอิง: ${officialUrl}` : ''}`;
               if (activeLink) {
                   element = (
                       <span 
-                        className="text-law-600 dark:text-law-400 font-semibold cursor-pointer hover:underline decoration-law-400"
+                        className="text-indigo-600 dark:text-indigo-400 font-semibold cursor-pointer hover:underline decoration-indigo-400"
                         onClick={(e) => {
                             e.stopPropagation();
                             if (onNavigateToSection) onNavigateToSection(activeLink.data);
