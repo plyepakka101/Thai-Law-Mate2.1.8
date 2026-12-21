@@ -1,5 +1,14 @@
 import { MemorizationDeck, MemorizationItem, MemorizationStats } from '../types';
 import { calculateNextSRS, ReviewRating } from './srsEngine';
+import { compareSectionNumbers } from '../utils/sectionSort';
+
+/** เรียงรายการท่องจำตามชุด แล้วตามเลขมาตราจากน้อยไปมาก (1 → 2 → … → 288 → 288/1 → 289) */
+export function sortMemoItems(items: MemorizationItem[]): MemorizationItem[] {
+  return [...items].sort((a, b) => {
+    if (a.deckId !== b.deckId) return a.deckId.localeCompare(b.deckId);
+    return compareSectionNumbers(a.sectionNumber || a.title || '', b.sectionNumber || b.title || '');
+  });
+}
 
 const MEMO_DECKS_KEY = 'thai_law_mate_memo_decks';
 const MEMO_ITEMS_KEY = 'thai_law_mate_memo_items';
@@ -78,19 +87,19 @@ export async function fetchItems(deckId?: string): Promise<MemorizationItem[]> {
         if (data.decks) writeJson(MEMO_DECKS_KEY, data.decks);
         if (data.stats) writeJson(MEMO_STATS_KEY, data.stats);
         notify();
-        return deckId ? merged.filter(i => i.deckId === deckId) : merged;
+        return sortMemoItems(deckId ? merged.filter(i => i.deckId === deckId) : merged);
       }
     }
   } catch (e) {
     console.warn('Fetch items from Neon offline fallback:', e);
   }
 
-  return deckId ? local.filter(i => i.deckId === deckId) : local;
+  return sortMemoItems(deckId ? local.filter(i => i.deckId === deckId) : local);
 }
 
 export function getLocalItems(deckId?: string): MemorizationItem[] {
   const all = readJson<MemorizationItem[]>(MEMO_ITEMS_KEY, []);
-  return deckId ? all.filter(i => i.deckId === deckId) : all;
+  return sortMemoItems(deckId ? all.filter(i => i.deckId === deckId) : all);
 }
 
 /**

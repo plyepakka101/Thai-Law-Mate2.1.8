@@ -1,6 +1,7 @@
 import { LawSection, UserNote, BackupData, AppSettings, LawBook } from '../types';
 import { parseLaws } from './lawParser';
 import { thaiToArabic } from '../utils/textUtils';
+import { compareSectionNumbers } from '../utils/sectionSort';
 import { RAW_CRIMINAL_CODE } from './rawLawData';
 import { RAW_CIVIL_CODE } from './lawCivil';
 import { RAW_CIVIL_PROCEDURE } from './lawCivilProc';
@@ -229,16 +230,6 @@ export const restoreBuiltinBook = (bookId: string) => {
 
 export const getOriginalLaw = (id: string): LawSection | undefined => INITIAL_LAWS.find(l => l.id === id);
 
-const sectionKey = (s: string) => {
-  let clean = thaiToArabic(s).trim();
-  let suffixVal = 0;
-  ['ทวิ','ตรี','จัตวา','เบญจ','ฉ','สัตต','อัฏฐ','นว','ทศ'].forEach((suffix, index) => {
-    if (clean.includes(suffix)) { suffixVal = index + 1; clean = clean.replace(suffix, '').trim(); }
-  });
-  const parts = clean.split('/');
-  return { main: Number(parts[0]) || 0, sub: Number(parts[1]) || 0, suffixVal };
-};
-
 export const getLaws = (): LawSection[] => {
   const customBooks = getCustomBooks();
   const generated = customBooks.flatMap(book => parseLaws(book.content, book.id, book.name));
@@ -253,10 +244,11 @@ export const getLaws = (): LawSection[] => {
   return Array.from(map.values()).sort((a, b) => {
     const ia = books.findIndex(book => book.id === a.bookId);
     const ib = books.findIndex(book => book.id === b.bookId);
-    const ba = ia < 0 ? 999 : ia, bb = ib < 0 ? 999 : ib;
+    const ba = ia < 0 ? 99 : ia, bb = ib < 0 ? 99 : ib;
     if (ba !== bb) return ba - bb;
-    const sa = sectionKey(a.sectionNumber), sb = sectionKey(b.sectionNumber);
-    return sa.main - sb.main || sa.suffixVal - sb.suffixVal || sa.sub - sb.sub;
+    if (a.isCustom && !a.bookId) return 1;
+    if (b.isCustom && !b.bookId) return -1;
+    return compareSectionNumbers(a.sectionNumber, b.sectionNumber);
   });
 };
 
